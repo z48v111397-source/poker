@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Poker</title>
+  <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <style>
+    body {
+      background: #0b6623;
+      font-family: sans-serif;
+      text-align: center;
+      color: white;
+      margin: 0;
+      padding: 10px;
+    }
+    .card {
+      display: inline-block;
+      width: 56px;
+      height: 80px;
+      background: white;
+      color: black;
+      border-radius: 8px;
+      font-size: 22px;
+      line-height: 80px;
+      margin: 3px;
+    }
+    .red { color: red; }
+    .back { background: #1f3c88; }
+    #board, #mine, #theirs { min-height: 90px; }
+    #info { font-size: 14px; margin-bottom: 5px; }
+    #result { min-height: 24px; font-size: 18px; font-weight: bold; }
+    #note { min-height: 22px; color: #ffd2d2; }
+    button {
+      font-size: 18px;
+      padding: 10px 16px;
+      margin: 5px;
+    }
+    input {
+      font-size: 18px;
+      width: 100px;
+      padding: 8px;
+    }
+  </style>
+</head>
+<body>
+  <p id="status"></p>
+
+  <div id="lobby">
+    <h1>Poker</h1>
+    <button onclick="hostGame()">Host a game</button>
+    <p>or</p>
+    <input id="code" placeholder="Code" inputmode="numeric">
+    <button onclick="joinGame()">Join</button>
+  </div>
+
+  <div id="game" style="display:none">
+    <div id="info"></div>
+
+    <h3>Board</h3>
+    <div id="board"></div>
+
+    <h3>Opponent</h3>
+    <div id="theirs"></div>
+
+    <h3>Me</h3>
+    <div id="mine"></div>
+
+    <div id="result"></div>
+    <div id="note"></div>
+
+    <button onclick="act('call')">Call</button>
+    <button onclick="act('check')">Check</button>
+    <br>
+    <input id="raiseAmount" type="number" value="50" min="1">
+    <button onclick="act('raise')">Raise</button>
+    <button onclick="act('fold')">Fold</button>
+    <br>
+    <button onclick="act('newHand')">New hand</button>
+  </div>
+
+  <script>
+    const SMALL_BLIND = 10;
+    const BIG_BLIND = 20;
+    const START_CHIPS = 1000;
+
+    const suits = ["♠", "♥", "♦", "♣"];
+    const ranks = ["2","3","4","5","6","7","8","9","10","J","Q","K","A"];
+    const handNames = [
+      "High card", "One pair", "Two pair", "Three of a kind", "Straight",
+      "Flush", "Full house", "Four of a kind", "Straight flush"
+    ];
+
+    // ---------- الأوراق ----------
+
+    function makeDeck() {
+      const deck = [];
+      for (const suit of suits)
+        for (const rank of ranks)
+          deck.push(rank + suit);
+      return deck;
+    }
+
+    function shuffle(deck) {
+      for (let i = deck.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [deck[i], deck[j]] = [deck[j], deck[i]];
+      }
+      return deck;
+    }
+
+    // ---------- تقييم الإيدات ----------
+
+    function rankValue(card) {
+      return ranks.indexOf(card.slice(0, -1)) + 2;
+    }
+
+    function suitOf(card) {
+      return card.slice(-1);
+    }
+
+    function evaluate5(cards) {
+      const values = cards.map(rankValue).sort((a, b) => b - a);
+      const isFlush = cards.every(c => suitOf(c) === suitOf(cards[0]));
+
+      let isStraight = false;
+      let topCard = values[0];
+      if (new Set(values).size === 5) {
+        if (values[0] - values[4] === 4) {
+          isStraight = true;
+        } else if (values.join() === "14,5,4,3,2") {
+          isStraight = true;
+          topCard = 5;
+        }
+      }
+
+      const counts = {};
+      for (const v of values) {
+        counts[v] = (counts[v] || 0) + 1;
+      }
+      const groups = Object.keys(counts)
+        .map(v => ({ value: Number(v), count: counts[v] }))
+        .sort((a, b) => b.count - a.count || b.value - a.value);
+      const groupValues = groups.map(g => g.value);
+      const shape = groups.map(g => g.count).join("");
+
+      if (isStraight && isFlush) return [8, topCard];
+      if (shape === "41") return [7, ...groupValues];
+      if (shape === "32") return [6, ...groupValues];
+      if (isFlush) return [5, ...values];
+      if (isStraight) return [4, topCard];
+      if (shape === "311") return [3, ...groupValues];
+      if (shape === "221") return [2, ...groupValues];
+      if (shape === "2111") return [1, ...groupValues];
+      return [0, ...values];
+    }
+
+    function compareScores(a, b) {
+      for (let i = 0; i < a.length; i++) {
+        if (a[i] > b[i]) return 1;
+        if (a[i] < b[i]) return -1;
+      }
+      return 0;
+    }
+
+    function bestHand(cards) {
+      let best = null;
+      for (let i = 0; i < cards.length; i++) {
+        for (let j = i + 1; j < cards.length; j++) {
+          const five = cards.filter((c, idx) => idx !== i && idx !== j);
+          const score = evaluate5(five);
+          if (best === null || compareScores(score, best) > 0) {
+            best = score;
+          }
+        }
+      }
+      return best;
+    }
+
+    function handName(score) {
+      if (score[0] === 8 && score[1] === 14) return "Royal flush";
+      return handNames[score[0]];
+    }
+
+    // ---------- العرض ----------
+
+    function showCard(card, containerId) {
+      const div = document.createElement("div");
+      div.className = "card";
+      if (card.includes("♥") || card.includes("♦")) {
+        div.classList.add("red");
+      }
+      div.textContent = card;
+      document.getElementById(containerId).appendChild(div);
+    }
+
+    function render(containerId, cards) {
+      document.getElementById(containerId).innerHTML = "";
+      for (const card of cards) {
+        showCard(card, containerId);
+      }
+    }
+
+    function renderBacks(containerId, count) {
+      const box = document.getElementById(containerId);
+      box.innerHTML = "";
+      for (let i = 0; i < count; i++) {
+        const div = document.createElement("div");
+        div.className = "card back";
+        box.appendChild(div);
+      }
+    }
+
+    function drawView() {
+      const v = view;
+      document.getElementById("info").textContent =
+        "You are Player " + (v.me + 1) +
+        " | " + (v.turn === v.me ? "YOUR TURN" : "Opponent's turn") +
+        " | Dealer: " + (v.dealer === v.me ? "You" : "Opponent") +
+        " | Your chips: " + v.myChips +
+        " | Opponent chips: " + v.oppChips +
+        " | Pot: " + v.pot +
+        " | To call: " + v.toCall +
+        " | Min raise: " + v.lastRaise;
+
+      render("board", v.board);
+      render("mine", v.myHand);
+      if (v.oppHand) {
+        render("theirs", v.oppHand);
+      } else {
+        renderBacks("theirs", v.oppCount);
+      }
+      document.getElementById("result").textContent = v.message;
+      document.getElementById("note").textContent = "";
+    }
+
+    function showNote(text) {
+      document.getElementById("note").textContent = text;
+    }
+
+    function setStatus(text) {
+      document.getElementById("status").textContent = text;
+    }
+
+    function showGame() {
+      document.getElementById("lobby").style.display = "none";
+      document.getElementById("game").style.display = "block";
+    }
+
+    // ---------- منطق اللعبة (عند الـ Host بس) ----------
+
+    let state = null;
+    let view = null;
+
+    function newHand() {
+      const deck = shuffle(makeDeck());
+      const dealer = state ? 1 - state.dealer : 0;
+      const broke = state && (state.chips[0] === 0 || state.chips[1] === 0);
+      state = {
+        deck: deck,
+        board: [],
+        stage: 0,
+        showdown: false,
+        over: false,
+        chips: state && !broke ? state.chips : [START_CHIPS, START_CHIPS],
+        pot: 0,
+        bets: [0, 0],
+        acted: [false, false],
+        lastRaise: BIG_BLIND,
+        dealer: dealer,
+        turn: dealer,
+        message: "",
+        hands: [
+          [deck.pop(), deck.pop()],
+          [deck.pop(), deck.pop()]
+        ]
+      };
+      putChips(dealer, SMALL_BLIND);
+      putChips(1 - dealer, BIG_BLIND);
+    }
+
+    function putChips(player, amount) {
+      amount = Math.min(amount, state.chips[player]);
+      state.chips[player] -= amount;
+      state.bets[player] += amount;
+      state.pot += amount;
+    }
+
+    function toCallOf(player) {
+      return Math.max(...state.bets) - state.bets[player];
+    }
+
+    function dealNext() {
+      if (state.stage === 0) {
+        state.board.push(state.deck.pop(), state.deck.pop(), state.deck.pop());
+      } else if (state.stage === 1 || state.stage === 2) {
+        state.board.push(state.deck.pop());
+      } else {
+        return;
+      }
+      state.bets = [0, 0];
+      state.acted = [false, false];
+      state.lastRaise = BIG_BLIND;
+      state.turn = 1 - state.dealer;
+      state.stage++;
+    }
+
+    function refundExtra() {
+      const diff = Math.abs(state.bets[0] - state.bets[1]);
+      if (diff === 0) return;
+      const higher = state.bets[0] > state.bets[1] ? 0 : 1;
+      state.chips[higher] += diff;
+      state.bets[higher] -= diff;
+      state.pot -= diff;
+    }
+
+    function endRound() {
+      refundExtra();
+      if (state.chips[0] === 0 || state.chips[1] === 0) {
+        while (state.stage < 3) dealNext();
+        showdown();
+        return;
+      }
+      if (state.stage === 3) {
+        showdown();
+        return;
+      }
+      dealNext();
+    }
+
+    function finishAction(player) {
+      state.acted[player] = true;
+      const equal = state.bets[0] === state.bets[1];
+      const someoneAllIn = state.chips[0] === 0 || state.chips[1] === 0;
+      if (state.acted[0] && state.acted[1] && (equal || someoneAllIn)) {
+        endRound();
+      } else {
+        state.turn = 1 - player;
+      }
+    }
+
+    function gameOverText() {
+      if (state.chips[0] === 0) return " GAME OVER: Player 2 wins the match! Press New hand to play again.";
+      if (state.chips[1] === 0) return " GAME OVER: Player 1 wins the match! Press New hand to play again.";
+      return "";
+    }
+
+    function showdown() {
+      state.showdown = true;
+      state.over = true;
+      const s0 = bestHand([...state.hands[0], ...state.board]);
+      const s1 = bestHand([...state.hands[1], ...state.board]);
+      const cmp = compareScores(s0, s1);
+
+      let verdict;
+      if (cmp > 0) {
+        state.chips[0] += state.pot;
+        verdict = "Player 1 wins " + state.pot;
+      } else if (cmp < 0) {
+        state.chips[1] += state.pot;
+        verdict = "Player 2 wins " + state.pot;
+      } else {
+        const half = Math.floor(state.pot / 2);
+        state.chips[0] += half;
+        state.chips[1] += state.pot - half;
+        verdict = "Tie, pot is split";
+      }
+      state.pot = 0;
+
+      state.message =
+        "Player 1: " + handName(s0) + " | Player 2: " + handName(s1) +
+        " → " + verdict + "." + gameOverText();
+    }
+
+    // كل دالة بترجّع نص الخطأ، أو "" إذا نجح الفعل
+
+    function checkTurn(player) {
+      if (state.over) return "The hand is over. Press New hand.";
+      if (state.turn !== player) return "Not your turn";
+      return "";
+    }
+
+    function doCall(player) {
+      const err = checkTurn(player);
+      if (err) return err;
+      const toCall = toCallOf(player);
+      if (toCall === 0) return "Nothing to call, use Check";
+      putChips(player, toCall);
+      finishAction(player);
+      return "";
+    }
+
+    function doCheck(player) {
+      const err = checkTurn(player);
+      if (err) return err;
+      if (toCallOf(player) > 0) return "You can't check, there is a bet. Call or fold.";
+      finishAction(player);
+      return "";
+    }
+
+    function doRaise(player, amount) {
+      const err = checkTurn(player);
+      if (err) return err;
+      const extra = Math.floor(Number(amount));
+      if (!(extra > 0)) return "Enter a valid raise amount";
+      const toCall = toCallOf(player);
+      if (state.chips[1 - player] === 0) return "Opponent is all-in. You can only call or fold.";
+      if (toCall >= state.chips[player]) return "Not enough chips to raise. Use Call (all-in).";
+      const allIn = toCall + extra >= state.chips[player];
+      if (extra < state.lastRaise && !allIn) return "Minimum raise is " + state.lastRaise;
+      if (extra >= state.lastRaise) state.lastRaise = extra;
+      putChips(player, toCall + extra);
+      state.acted[1 - player] = false;
+      finishAction(player);
+      return "";
+    }
+
+    function doFold(player) {
+      const err = checkTurn(player);
+      if (err) return err;
+      const won = state.pot;
+      state.chips[1 - player] += won;
+      state.pot = 0;
+      state.over = true;
+      state.message =
+        "Player " + (player + 1) + " folded. Player " + (2 - player) +
+        " wins " + won + "." + gameOverText();
+      return "";
+    }
+
+    function doNewHand() {
+      if (state && !state.over) return "Finish the current hand first";
+      newHand();
+      return "";
+    }
+
+    function applyAction(player, action, amount) {
+      if (action === "call") return doCall(player);
+      if (action === "check") return doCheck(player);
+      if (action === "raise") return doRaise(player, amount);
+      if (action === "fold") return doFold(player);
+      if (action === "newHand") return doNewHand();
+      return "Unknown action";
+    }
+
+    // ما يشوفه كل لاعب: أوراقه بس، وأوراق الخصم مخفية إلا بالشوداون
+
+    function makeView(player) {
+      return {
+        me: player,
+        board: state.board,
+        myHand: state.hands[player],
+        oppCount: state.hands[1 - player].length,
+        oppHand: state.showdown ? state.hands[1 - player] : null,
+        myChips: state.chips[player],
+        oppChips: state.chips[1 - player],
+        pot: state.pot,
+        turn: state.turn,
+        dealer: state.dealer,
+        lastRaise: state.lastRaise,
+        toCall: toCallOf(player),
+        message: state.message
+      };
+    }
+
+    // ---------- الاتصال ----------
+
+    let peer = null;
+    let conn = null;
+    let isHost = false;
+
+    function broadcast() {
+      view = makeView(0);
+      drawView();
+      if (conn && conn.open) {
+        conn.send({ type: "view", view: makeView(1) });
+      }
+    }
+
+    function hostGame() {
+      isHost = true;
+      const code = String(Math.floor(100000 + Math.random() * 900000));
+      peer = new Peer("poker-" + code);
+      peer.on("open", () => setStatus("Waiting for your opponent. Code: " + code));
+      peer.on("connection", (c) => {
+        if (conn && conn.open) {
+          c.close();
+          return;
+        }
+        conn = c;
+        conn.on("open", () => {
+          showGame();
+          setStatus("Connected");
+          if (!state) newHand();
+          broadcast();
+        });
+        conn.on("data", onGuestMessage);
+        conn.on("close", () => setStatus("Opponent disconnected. They can join again with the same code."));
+      });
+      peer.on("error", (err) => setStatus("Error: " + err.type + ". Refresh the page and try again."));
+    }
+
+    function joinGame() {
+      isHost = false;
+      const code = document.getElementById("code").value.trim();
+      if (!code) {
+        setStatus("Enter the code first");
+        return;
+      }
+      peer = new Peer();
+      peer.on("open", () => {
+        conn = peer.connect("poker-" + code);
+        conn.on("open", () => {
+          showGame();
+          setStatus("Connected");
+        });
+        conn.on("data", onHostMessage);
+        conn.on("close", () => setStatus("Disconnected. Refresh the page and join again."));
+      });
+      peer.on("error", (err) => setStatus("Error: " + err.type + ". Check the code and try again."));
+    }
+
+    function onGuestMessage(msg) {
+      if (msg.type !== "action") return;
+      const err = applyAction(1, msg.action, msg.amount);
+      if (err) {
+        conn.send({ type: "error", text: err });
+      } else {
+        broadcast();
+      }
+    }
+
+    function onHostMessage(msg) {
+      if (msg.type === "view") {
+        view = msg.view;
+        drawView();
+      } else if (msg.type === "error") {
+        showNote(msg.text);
+      }
+    }
+
+    // ---------- الأزرار ----------
+
+    function act(action) {
+      const amount = document.getElementById("raiseAmount").value;
+      if (isHost) {
+        const err = applyAction(0, action, amount);
+        if (err) {
+          showNote(err);
+        } else {
+          broadcast();
+        }
+      } else {
+        if (!conn || !conn.open) {
+          showNote("Not connected");
+          return;
+        }
+        conn.send({ type: "action", action: action, amount: amount });
+      }
+    }
+  </script>
+</body>
+</html>
